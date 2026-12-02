@@ -13,6 +13,10 @@ local SANS = "Inter"
 local MONO = "JetBrains Mono"
 local HOVER = "foreground/0.08"
 local BASE = 38
+-- Three sizes: places you work (workspaces and the like), status words you glance at, the time.
+local PLACE, STATUS, TIME = 17, 15, 22
+-- Tabs (the focused workspace, alert blocks): corner radius and the gap above them, at BASE height.
+local TAB, TAB_INSET = 6, 4
 
 -- Uppercase ASCII letters only: safe for any UTF-8 (accents, "·", CJK pass through untouched).
 local function caps(text: string): string
@@ -21,6 +25,28 @@ end
 
 local function scale(ctx): number
     return ctx.data.bar.style.height / BASE
+end
+
+-- rev. B hover: four corner crop marks instead of a fill, so hover says nothing about state (the
+-- orange rule means "live" only). `node` is a ui.stack props table; the marks sit in its corners,
+-- and only their opacity changes, so the tree stays stable. `key` is unique within the widget.
+local function cropped(ctx, key: string, node)
+    local s = ctx.data.bar.style.height / BASE
+    local len, t = math.round(6 * s), math.max(1.5, math.round(1.5 * s))
+    local on = if ctx.state.crop == key then 1 else 0
+    for _, a in ipairs({ "topLeading", "topTrailing", "bottomLeading", "bottomTrailing" }) do
+        node[#node + 1] = ui.box{ align = a, w = len, h = t, fill = "foreground", opacity = on }
+        node[#node + 1] = ui.box{ align = a, w = t, h = len, fill = "foreground", opacity = on }
+    end
+    node.hover = nil
+    node.onHover = function(c, event)
+        if event.phase == "began" then
+            c.state.crop = key
+        elseif event.phase == "ended" and c.state.crop == key then
+            c.state.crop = nil
+        end
+    end
+    return ui.stack(node)
 end
 
 local function text(props)
@@ -87,45 +113,78 @@ local function panel(props)
         ui.column(props) }
 end
 
--- A title-block cell, like the site's "53 / DAYS LEFT THIS YEAR": a mono label over an
--- Anton value, with a rule on its leading edge. `value` is text or an element.
+-- A status cell: no label and no number, just the thing's own name (or glyph) in Anton,
+-- coloured by its state ("CPU" in purple when idle, red when pegged). `value` is text or an
+-- element; the other arguments are kept for the call sites and ignored.
 local function cell(ctx, label: string, value, color: string?, labelColor: string?, reserve: string?)
     local style = ctx.data.bar.style
     local s = scale(ctx)
     local h = style.height - 6
     local shown = if type(value) == "string"
-        then ui.text{ text = caps(value), font = HEAVY, size = 17 * s, color = color or "foreground", reserve = reserve }
+        then ui.text{ text = caps(value), font = HEAVY, size = STATUS * s, color = color or "foreground" }
         else value
-    return ui.row{ h = h, gap = 0, hover = HOVER,
-        ui.box{ w = 1, h = h * 0.62, fill = "border/0.4" },
-        ui.box{ w = 8 * s, h = 1 },
-        ui.column{ gap = 0, center = true, -- label and value centred in the cell
-            ui.text{ text = caps(label), font = MONO, size = 8.5 * s, weight = "semibold",
-                color = labelColor or "secondaryForeground" },
-            ui.row{ h = 20 * s, gap = 0, shown } }, -- fixed value line: labels align across cells
-        ui.box{ w = 8 * s, h = 1 } }
+    return cropped(ctx, "cell " .. label, { h = h, pad = 4 * s, shown })
 end
 
--- One colour rule for every level: purple = good/calm, amber = middling,
--- orange = needs attention, red = critical. `good` says which end of 0..100 is good.
-local function ramp(value: number, good: "high" | "low"): string
-    local v = if good == "high" then value else 100 - value
-    if v >= 60 then return "purple" end
-    if v >= 35 then return "yellow" end
-    if v >= 15 then return "accent" end
-    return "red"
-end
-
--- Signal as a little row of book spines (the site's bookshelf), lit up to `level` of 4.
-local function spines(ctx, level: number, color: string)
+-- An on/off cell drawn like the focused app icon. The name is always plain foreground
+-- (no state colours); "on" adds the short orange rule under it, as wide as the word.
+local function indicator(ctx, word: string, on: boolean)
     local s = scale(ctx)
-    local row = { gap = 2 * s, h = 15 * s }
-    for i = 1, 4 do
-        row[#row + 1] = ui.stack{ w = 3.5 * s, h = 15 * s,
-            ui.box{ align = "bottom", w = 3.5 * s, h = (4 + i * 2.75) * s,
-                fill = if i <= level then color else "foreground/0.18" } }
+    local shown = caps(word)
+    local node = { h = ctx.data.bar.style.height - 6, pad = 4 * s,
+        ui.text{ text = shown, font = HEAVY, size = STATUS * s, color = "foreground" } }
+    if on then
+        local h = math.max(2, math.round(2.5 * s))
+        local w = ctx.format.measure(shown, { font = HEAVY, size = STATUS * s })
+        node[#node + 1] = ui.box{ align = "bottom", dy = -2 * s, w = math.round(w), h = h, radius = h / 2,
+            fill = "orange" }
     end
-    return ui.row(row)
+    return cropped(ctx, "word " .. shown, node)
+end
+
+-- Every status cell is an Anton word in plain ink.
+-- Colour and marks appear only when something needs you: struck through in orange (Wi-Fi down,
+-- muted), red with a small mono figure (battery low, CPU hot). A hairline rule divides the
+-- toggles from the system words, and the system words from the clock.
+local function word(ctx, label: string, o)
+    o = o or {}
+    local s = scale(ctx)
+    local shown = caps(label)
+    local color = o.color or "foreground"
+    local row = { gap = 3 * s, ui.text{ text = shown, font = HEAVY, size = STATUS * s, color = color } }
+    if o.figure then
+        row[#row + 1] = ui.text{ text = o.figure, font = MONO, size = 9.5 * s, weight = "medium",
+            color = o.figureColor or color, align = "top" }
+    end
+    local node = { h = ctx.data.bar.style.height - 6, pad = 4 * s, ui.row(row) }
+    if o.strike then
+        -- a diagonal stroke, bottom-left to top-right, like a crossed-out word on a drawing
+        local w = math.round(ctx.format.measure(shown, { font = HEAVY, size = STATUS * s }) + 4)
+        local t = math.max(2, math.round(2.5 * s))
+        local h = math.round(math.max(7 * s, w * 0.32))
+        node[#node + 1] = ui.path{ align = "leading", dx = 4 * s - 2, w = w, h = h, viewBox = { 0, 0, w, h },
+            fill = "accent", d = string.format("M0 %d L0 %d L%d 0 L%d %d Z", h, h - t, w, w, t) }
+    end
+    return cropped(ctx, "word " .. shown, node)
+end
+
+-- The title-block divider before a group: a short hairline, outside the cell's hover.
+local function divided(ctx, node)
+    local s = scale(ctx)
+    return ui.row{ gap = 10 * s,
+        ui.box{ w = math.max(1, math.round(1.5 * s)), h = math.round(16 * s), fill = "border/0.55" },
+        node }
+end
+
+-- Battery: "PWR". On battery the charge rides along as a small mono figure, red at 20% and under.
+local function power(ctx, state)
+    local plugged = state.charging or ((ctx.data.power or {}).source == "ac")
+    if plugged or not state.level then
+        return word(ctx, "PWR")
+    end
+    local low = state.level <= 20
+    return word(ctx, "PWR", { color = if low then "red" else "foreground", figure = tostring(state.level),
+        figureColor = if low then "red" else "secondaryForeground" })
 end
 
 -- "BOOKS" with a rule under it.
@@ -185,8 +244,12 @@ return require("./skin")({
     -- Widgets can ask the style for a chip (look.chip): here a plain
     -- cell glyph in its hue, no tile, so it sits in the title block like everything else.
     chip = function(ctx, o)
+        if o.active ~= nil then  -- on/off widgets use the app-style orange rule
+            return indicator(ctx, o.word or o.label or "", o.active)
+        end
         if o.label then
-            return cell(ctx, o.label, o.value or "", if o.quiet then "secondaryForeground" else o.hue)
+            return cell(ctx, o.label, o.word or (string.match(o.label, "^(.-) ·") or o.label),
+                if o.quiet then "secondaryForeground" else o.hue)
         end
         local size = o.size or (ctx.data.bar.style.height - 6)
         return ui.stack{ w = size, h = size,
@@ -200,13 +263,28 @@ return require("./skin")({
             return nil
         end
         local s = scale(ctx)
-        local row = { gap = 8 * s, hover = HOVER }
+        local style = ctx.data.bar.style
+        local row = { gap = 9 * s }
         if m.showDate then
-            row[#row + 1] = note(m.date, 10.5 * s)
+            -- rev. B: a stamped date, two mono lines right-aligned to the clock: WED over 02 DEC
+            row[#row + 1] = ui.column{ gap = 3 * s, center = false, align = "trailing",
+                ui.text{ text = caps(os.date("%a")), font = MONO, size = 10 * s, weight = "medium",
+                    color = "mutedForeground", align = "trailing" },
+                ui.text{ text = caps(os.date("%d %b")), font = MONO, size = 10 * s, weight = "medium",
+                    color = "secondaryForeground", align = "trailing" } }
         end
-        row[#row + 1] = ui.text{ text = caps(m.time), font = HEAVY, size = 20 * s, color = "foreground",
-            reserve = "00:00 PM" }
-        return bar(ctx, row)
+        -- The time with an orange colon: the clock is the one cell that is literally "now".
+        -- (No per-part reserve: Anton's digits aren't tabular, so "12" in a "00" slot left a gap.)
+        local function part(t, color)
+            return ui.text{ text = t, font = HEAVY, size = TIME * s, color = color }
+        end
+        local time = ui.row{ gap = 0, part(m.hour, "foreground"), part(":", "orange"), part(m.minute, "foreground") }
+        if m.meridiem and m.meridiem ~= "" then
+            time[#time + 1] = ui.box{ w = 3 * s, h = 1 }
+            time[#time + 1] = note(m.meridiem, 10.5 * s)
+        end
+        row[#row + 1] = time
+        return divided(ctx, cropped(ctx, "clock", { h = style.height - 6, pad = 4 * s, ui.row(row) }))
     end,
 
     activeWindowBar = function(ctx, m)
@@ -225,39 +303,22 @@ return require("./skin")({
         return bar(ctx, item)
     end,
 
-    -- Control Center: a dark rounded tile with a menu mark; the middle bar is orange and
-    -- shorter, like the rule under a heading.
+    -- Control Center: the word "MAC" in its own cell next to the clock. A plain word: it opens a
+    -- panel and has no state of its own.
     controlCenterBar = function(ctx)
-        local s = scale(ctx)
-        local h = ctx.data.bar.style.height - 6
-        local size = math.round(26 * s)
-        local u = size / 64
-        local function bar(y, w, color)
-            return ui.box{ align = "topLeading", dx = 16 * u, dy = y * u, w = w * u, h = 6 * u, fill = color }
-        end
-        return ui.row{ h = h, gap = 0,
-            ui.box{ w = 6 * s, h = 1 },
-            ui.stack{ w = size, h = size, radius = 14 * u, fill = "#1D1C1AFF", border = "border/0.35",
-                borderWidth = 1, hoverOpacity = 0.85,
-                bar(19, 32, "#FBFAF7FF"), bar(29, 22, "orange"), bar(39, 32, "#FBFAF7FF") },
-            ui.box{ w = 6 * s, h = 1 } }
+        return divided(ctx, indicator(ctx, "MAC", false))
     end,
+    -- Wi-Fi: "NET", first of the system words; struck through when off or not connected.
     wifiBar = function(ctx, state)
-        if not state.power then
-            return cell(ctx, "Wi-Fi", "Off", "mutedForeground")
-        end
-        if not state.connected then
-            return cell(ctx, "Wi-Fi", "—", "accent")
-        end
-        local level = math.clamp(state.level or 0, 0, 4)
-        return cell(ctx, "Wi-Fi", spines(ctx, level, ramp(level * 25, "high")))
+        return divided(ctx, word(ctx, "NET", { strike = not state.power or not state.connected }))
     end,
-    -- Bluetooth: just the radio. ON in purple, OFF in red (device count lives in the panel).
+    -- Bluetooth: "BT" with the orange rule while a device is connected (the radio being on is the
+    -- normal case, so it says nothing); struck through when Bluetooth is off.
     bluetoothBar = function(ctx, state)
         if state.granted and not state.power then
-            return cell(ctx, "BT", "Off", "red")
+            return word(ctx, "BT", { strike = true })
         end
-        return cell(ctx, "BT", "On", "purple")
+        return indicator(ctx, "BT", state.granted and (state.connected or 0) > 0)
     end,
     -- Privacy (only shown while something records): a cell naming what is live, red for the
     -- camera, orange for the microphone alone.
@@ -268,35 +329,34 @@ return require("./skin")({
         end
         local label = if cam and mic then "Cam+Mic" elseif cam then "Cam" else "Mic"
         local color = if cam then "red" else "accent"
-        return cell(ctx, label, "On", color, color)
+        return cell(ctx, label, label, color)
     end,
+    -- Volume: "VOL", struck through when muted or at zero; dim when there's no output device.
     volumeBar = function(ctx, m)
         if not m.volume then
-            return cell(ctx, "Vol", "—", "mutedForeground")
+            return word(ctx, "VOL", { color = "mutedForeground" })
         end
-        if m.muted then
-            return cell(ctx, "Vol", "Mute", "accent", "accent")
-        end
-        -- loudness: quiet is calm (purple), very loud is red
-        return cell(ctx, "Vol", tostring(m.volume), ramp(m.volume, "low"), nil, "88")
+        return word(ctx, "VOL", { strike = m.muted or m.volume == 0 })
     end,
     batteryBar = function(ctx, state)
-        local label = if state.charging then "Pwr +" else "Pwr"
-        return cell(ctx, label, state.text, ramp(state.level, "high"), if state.charging then "purple" else nil, "100")
+        return power(ctx, state)
     end,
     batteryDetailsBar = function(ctx, state)
-        local label = if state.charging then "Pwr +" else "Pwr"
-        return cell(ctx, label, state.text, ramp(state.level, "high"), if state.charging then "purple" else nil, "100")
+        return power(ctx, state)
     end,
-    -- System stats: the frame's first child is replaced by the widget's glyph, so it is hidden
-    -- and the cell carries live CPU instead.
+    -- System stats: the frame's first child is replaced by the widget's glyph, so it is hidden.
+    -- CPU only shows up while it runs hot (from 80%, until it drops under 60%), in red with its load.
     systemStatsButton = function(ctx, glyph)
         glyph.size, glyph.w, glyph.h, glyph.opacity = 1, 0, 0, 0
         local cpu = ctx.data.cpu
-        -- fixed width ("88%" is the widest two-digit value in Anton): no jump from 9% to 10%
-        local c = cell(ctx, "CPU", if cpu then tostring(math.round(cpu)) .. "%" else "—",
-            if cpu then ramp(cpu, "low") else "foreground", nil, "88%")
-        return { gap = 0, ui.box{ w = 0, h = 0 }, c }
+        if cpu then
+            ctx.state.hot = if ctx.state.hot then cpu >= 60 else cpu >= 80
+        end
+        if not (cpu and ctx.state.hot) then
+            return { gap = 0, ui.box{ w = 0, h = 0 } }
+        end
+        return { gap = 0, ui.box{ w = 0, h = 0 },
+            word(ctx, "CPU", { color = "red", figure = tostring(math.round(cpu)) }) }
     end,
 
     -- Workspaces read like the site's REVISION HISTORY: the current one is the solid
@@ -306,8 +366,8 @@ return require("./skin")({
             return nil
         end
         local s = m.scale
-        local label = ui.text{ text = caps(workspace.name), font = HEAVY, size = 17 * s,
-            color = if workspace.focused then "#EFE9DCFF" else "mutedForeground" }
+        local label = ui.text{ text = caps(workspace.name), font = HEAVY, size = PLACE * s,
+            color = if workspace.focused then "secondaryContainerForeground" else "mutedForeground" }
         if not occupied and not workspace.focused then
             label.opacity = 0.55
             return ui.stack{ label, ui.box{ w = 1, h = 1.5, fill = "accent", grow = 1 } }
@@ -318,16 +378,18 @@ return require("./skin")({
     -- back through their muted names only: app icons stay at full strength so similar
     -- icons remain tellable apart.
     workspacePill = function(pill, workspace, style, m, occupied)
-        pill.radius = 5 * m.scale  -- soft corners on the purple block (and the hover fill)
+        -- rev. B: the focused workspace is a tab standing on the bottom rule: rounded where the
+        -- purple meets open paper, square at the foot (squared off in workspaceGroup).
+        pill.radius = 0
         pill.border = nil
+        pill.opacity = 1
+        pill.hover = nil  -- hover is crop marks, added in workspaceGroup
         if workspace.focused then
             pill.fill = "indigo"
-            pill.hover = nil
-            pill.opacity = 1
+            pill.radius = TAB * (style.height / BASE)
+            pill.h = style.height - TAB_INSET * (style.height / BASE)
         else
             pill.fill = nil
-            pill.hover = HOVER  -- the orange hover rule is added in workspaceGroup
-            pill.opacity = 1
         end
         -- No zoom on the block: scale is relative to width, so a full workspace grew
         -- tens of points and slid under its neighbours. The hover tint marks it, and
@@ -361,30 +423,39 @@ return require("./skin")({
             end
         end
         mark(pills)
-        -- Hover: a thin orange rule along the bottom of the hovered workspace (a fill strong
-        -- enough to see was too loud). Tracked in widget state; the focused block is skipped.
+        -- Hover (rev. B): crop marks in the hovered workspace's corners, like every other cell. The
+        -- focused cell gets a hairline rule at each side instead, so it reads as a title-block cell.
+        local len, t = math.round(6 * s), math.max(1.5, math.round(1.5 * s))
         for i, node in ipairs(pills) do
             if type(node) == "table" then
                 local id = node.key or i
                 local focused = node.fill == "indigo"
-                -- Every pill always carries the rule (hidden unless hovered): changing only its
-                -- opacity keeps the tree stable, so the icons aren't rebuilt (no flicker). The
-                -- wrapper takes the pointer, so the tint and the handler move up to it.
-                local h = math.max(2, math.round(2 * s))
-                pills[i] = ui.stack{ key = node.key, radius = node.radius, hover = node.hover,
-                    hoverAnimate = node.hoverAnimate,
-                    onHover = function(c, event)
+                local wrap = { key = node.key, onHover = function(c, event)
                         if event.phase == "began" then
                             c.state.wsHover = id
                         elseif event.phase == "ended" and c.state.wsHover == id then
                             c.state.wsHover = nil
                         end
-                    end,
-                    node,
-                    ui.path{ h = h, align = "bottom", viewBox = { 0, 0, 100, 2 },
-                        d = "M2 0 H98 V2 H2 Z", fill = "orange",
-                        opacity = if not focused and ctx.state.wsHover == id then 1 else 0 } }
-                node.hover = nil
+                    end, node }
+                if focused then
+                    -- the tab: the pill keeps its indigo fill and radius, bottom-aligned in a
+                    -- full-height wrapper; a square foot behind it (half its height) cancels the
+                    -- bottom radius. The foot is a path so it stretches to the pill's width (the
+                    -- widget doesn't always know that width).
+                    wrap.h = style.height
+                    node.align = "bottom"
+                    table.insert(wrap, 1, ui.path{ h = math.round(node.h / 2), align = "bottom",
+                        viewBox = { 0, 0, 100, 10 }, d = "M0 0 H100 V10 H0 Z", fill = "indigo" })
+                else
+                    -- Every pill always carries the marks (hidden unless hovered): changing only their
+                    -- opacity keeps the tree stable, so the icons aren't rebuilt (no flicker).
+                    local on = if ctx.state.wsHover == id then 1 else 0
+                    for _, a in ipairs({ "topLeading", "topTrailing", "bottomLeading", "bottomTrailing" }) do
+                        wrap[#wrap + 1] = ui.box{ align = a, w = len, h = t, fill = "foreground", opacity = on }
+                        wrap[#wrap + 1] = ui.box{ align = a, w = t, h = len, fill = "foreground", opacity = on }
+                    end
+                end
+                pills[i] = ui.stack(wrap)
             end
         end
         return nil
@@ -415,11 +486,57 @@ return require("./skin")({
         end
         return ui.row(row), 2 * s + size + off + #icons * m.slot + (#icons + 1) * gap
     end,
-    countBadge = function(label)
-        return ui.row{ h = 13, fill = "accent",
-            ui.box{ w = 3, h = 1 },
-            ui.text{ text = label, font = MONO, size = 9.5, weight = "bold", color = "accentForeground" },
-            ui.box{ w = 3, h = 1 } }
+    -- Window count on a merged app icon: a small orange tag pinned to the icon's top-right
+    -- corner (left unaligned, it sat centred and hid the icon).
+    countBadge = function(label, m)
+        local s = m.scale
+        local h = math.round(math.max(10, m.icon * 0.46))
+        return ui.row{ align = "topTrailing", dx = math.round(2 * s), dy = math.round(-1 * s),
+            h = h, radius = 2 * s, fill = "accent",
+            ui.box{ w = 2.5 * s, h = 1 },
+            ui.text{ text = label, font = MONO, size = math.max(7.5, h * 0.72), weight = "bold",
+                color = "accentForeground" },
+            ui.box{ w = 2.5 * s, h = 1 } }
+    end,
+
+    -- Window picker (click a merged icon): the app name as an Anton heading with its rule, each
+    -- window numbered in mono with its own close button, and the focused one as the solid purple
+    -- block, like the focused workspace. Default appends an orange check circle for the focused row after this hook; the
+    -- flag is lowered here to skip it and raised again in pickerHeader, which runs after the rows.
+    pickerRow = function(row, window, item)
+        local index = 0
+        for i, w in ipairs(item.windows) do
+            if w.id == window.id then index = i end
+        end
+        local title = row[1]
+        title.font = SANS
+        title.style = nil
+        title.color = if window.focused then "foreground" else "secondaryForeground"
+        if title.maxWidth then title.maxWidth -= 24 + 30 end
+        table.insert(row, 1, ui.text{ text = string.format("%02d", index), font = MONO, size = 10.5,
+            weight = "medium", color = if window.focused then "foreground" else "mutedForeground" })
+        row.radius = 0
+        row.pad = 9
+        -- Close just this window (a normal close: unsaved documents still ask to save).
+        row[#row + 1] = button("xmark", "window close " .. window.id, { w = 22, h = 22,
+            border = if window.focused then "foreground/0.5" else "border/0.5",
+            color = if window.focused then "foreground" else "secondaryForeground",
+            help = "Close " .. (if window.title ~= "" then window.title else item.name) })
+        if window.focused then
+            row.fill = "indigo"
+            window.focused = false
+            window.pickerFocused = true
+        end
+    end,
+    pickerHeader = function(header, item)
+        for _, w in ipairs(item.windows) do
+            if w.pickerFocused then
+                w.focused = true
+                w.pickerFocused = nil
+            end
+        end
+        header.center = false
+        header[1] = heading(item.name, (header.w or 280) - 36)
     end,
 
     -- Sound panel: Default's content (it brings its own SOUND heading) plus a MICROPHONE box

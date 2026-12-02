@@ -10,17 +10,20 @@ A drafting-sheet bar for OmniWM: Anton headlines, mono annotations and flat oran
 ## What it changes
 
 Colours, type and shapes follow one design language, with light and dark palettes.
-The bar reads like a drawing's title block: square cells with a mono label over an Anton value
-(CPU, Wi-Fi as a row of book spines, Bluetooth, volume, battery), levels coloured from purple
-(calm) through amber and orange to red (critical), and one strong rule along the bottom edge.
-The active workspace is a solid purple block with softly rounded corners, the focused app
-underlined by a short orange rule; the others step back to muted names with their app icons
-kept large and bright, and empty ones are struck through in orange. Floating windows sit
-behind a marker of two overlapping squares. Hovering a workspace draws a thin orange rule along its bottom, and the app icon
-under the pointer zooms in. While the camera or microphone is in use, a CAM / MIC cell
-lights up in red or orange. The clock is set in Anton with a mono date, and Control
-Center is a dark tile with a menu mark. Popouts are square frames inset from the window edge, with Anton
-headings over a rule.
+The bar reads like a drawing's title block. Every status cell is one Anton word in plain ink:
+BT, NET, VOL, PWR, MAC. Colour and marks appear only when something needs you. A word is struck
+through in orange when it's off (Wi-Fi down, sound muted, Bluetooth off), Bluetooth gets a short
+orange rule while a device is connected, the battery shows its charge in small mono figures on
+battery power (red at 20% and under), and CPU appears only while it runs hot. Hairline dividers
+split the toggles, the system words, Control Center and the clock into cells.
+
+The active workspace is a purple tab standing on the bar's bottom rule, rounded where it meets
+the paper, with the focused app marked by a short orange rule. The other workspaces step back to
+muted names with their app icons kept large and bright. Floating windows sit behind a marker of
+two overlapping squares. The orange rule only ever means "live"; hovering any cell draws four
+corner crop marks instead. The clock is set in Anton with an orange colon and a stamped two-line
+date. While the camera or microphone is in use, a CAM / MIC cell lights up in red or orange.
+Popouts are square frames inset from the window edge, with Anton headings over a rule.
 
 ## Controls and commands
 
