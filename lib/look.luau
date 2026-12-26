@@ -360,14 +360,15 @@ return require("./skin")({
     end,
 
     -- Workspaces read like the site's REVISION HISTORY: the current one is the solid
-    -- purple RELEASED block, the others are plain Anton, empty ones are struck through in orange.
+    -- purple RELEASED block with its name in orange, the others are a muted orange,
+    -- empty ones are struck through.
     workspaceMarker = function(ctx, workspace, style, m, occupied)
         if m.indicator == "dots" or (m.compact and not style.labels) then
             return nil
         end
         local s = m.scale
         local label = ui.text{ text = caps(workspace.name), font = HEAVY, size = PLACE * s,
-            color = if workspace.focused then "secondaryContainerForeground" else "mutedForeground" }
+            color = if workspace.focused then "orange" else "orange/0.6" }
         if not occupied and not workspace.focused then
             label.opacity = 0.55
             return ui.stack{ label, ui.box{ w = 1, h = 1.5, fill = "accent", grow = 1 } }
@@ -375,7 +376,7 @@ return require("./skin")({
         return label
     end,
     -- The active workspace is one solid purple block (name and its apps). The others step
-    -- back through their muted names only: app icons stay at full strength so similar
+    -- back through their muted orange names only: app icons stay at full strength so similar
     -- icons remain tellable apart.
     workspacePill = function(pill, workspace, style, m, occupied)
         -- rev. B: the focused workspace is a tab standing on the bottom rule: rounded where the

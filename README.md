@@ -17,10 +17,10 @@ orange rule while a device is connected, the battery shows its charge in small m
 battery power (red at 20% and under), and CPU appears only while it runs hot. Hairline dividers
 split the toggles, the system words, Control Center and the clock into cells.
 
-The active workspace is a purple tab standing on the bar's bottom rule, rounded where it meets
-the paper, with the focused app marked by a short orange rule. The other workspaces step back to
-muted names with their app icons kept large and bright. Floating windows sit behind a marker of
-two overlapping squares. The orange rule only ever means "live"; hovering any cell draws four
+The active workspace is a purple tab with its name in orange, standing on the bar's bottom rule,
+rounded where it meets the paper, with the focused app marked by a short orange rule. The other
+workspaces step back to muted orange names with their app icons kept large and bright. Floating
+windows sit behind a marker of two overlapping squares. The orange rule only ever means "live"; hovering any cell draws four
 corner crop marks instead. The clock is set in Anton with an orange colon and a stamped two-line
 date. While the camera or microphone is in use, a CAM / MIC cell lights up in red or orange.
 Popouts are square frames inset from the window edge, with Anton headings over a rule.
