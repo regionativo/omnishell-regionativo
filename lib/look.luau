@@ -18,6 +18,89 @@ local PLACE, STATUS, TIME = 17, 15, 22
 -- Tabs (the focused workspace, alert blocks): corner radius and the gap above them, at BASE height.
 local TAB, TAB_INSET = 6, 4
 
+-- Print mistakes for the workspace numbers, the icon pack's recipe (icon-pack/build.py): a tilt in
+-- degrees, how far the cream plate lands off register, how far the block drifts. One fixed set per
+-- number, so a workspace is always misprinted the same way.
+local MISTAKES = {
+    { -2.2, -0.15, 1.33, -0.02, 0.15 },
+    { -2.2, 1.12, 0.41, -0.64, 0.27 },
+    { 2.4, -1.08, 0.30, 0.66, -0.42 },
+    { 3.3, -1.57, -0.12, 0.02, -0.02 },
+    { -2.2, 1.16, -0.80, -0.61, -0.32 },
+    { 2.2, 1.16, 0.74, 0.15, -0.73 },
+    { 3.2, -1.13, -0.72, 0.20, -0.54 },
+    { -2.2, 0.94, -1.05, -0.73, -0.20 },
+    { -2.2, 1.62, 0.07, 0.79, -0.38 },
+}
+local function mistakes(name: string)
+    local n = tonumber(name)
+    if n == nil then
+        n = 0
+        for i = 1, #name do n += string.byte(name, i) end
+    end
+    return MISTAKES[(math.floor(n) - 1) % #MISTAKES + 1]
+end
+
+-- The number printed twice: `plate` off register underneath, `ink` on top, both tilted.
+local function misprinted(name: string, size: number, ink: string, plate: string, m, s: number)
+    return ui.text{ text = name, font = HEAVY, size = size, color = plate, rotate = m[1], dx = m[2] * s, dy = m[3] * s },
+        ui.text{ text = name, font = HEAVY, size = size, color = ink, rotate = m[1] }
+end
+
+-- A misprint needs solid colour under it: a slipped cream plate shows on a block (the current
+-- workspace's number), but on the bare bar a second plate only makes the letters look blurred. So
+-- words on paper are printed once, with one loose sort instead: a single letter set crooked.
+local LOOSE = 8  -- degrees
+
+-- `label` with its letter number `at` crooked (nil: straight). Three pieces at most, so the rest of
+-- the word keeps its kerning.
+local function loose(ctx, label: string, size: number, color: string, at: number?, lean: number)
+    local function piece(t: string)
+        return ui.text{ text = t, font = HEAVY, size = size, color = color }
+    end
+    local count = utf8.len(label)
+    if not at or not count or count < 2 or at > count then
+        return piece(label)
+    end
+    local from, to = utf8.offset(label, at), utf8.offset(label, at + 1)
+    local row = { gap = 0 }
+    if from > 1 then row[#row + 1] = piece(string.sub(label, 1, from - 1)) end
+    -- The tilt turns the drawn pixels, which blurs small type on a 1x display: draw the letter at
+    -- twice its size and shrink it, so it stays as sharp as its neighbours.
+    -- (Panel headings have no ctx to measure with; they are large enough for a plain tilt.)
+    local letter = string.sub(label, from, to - 1)
+    if not ctx then
+        row[#row + 1] = ui.text{ text = letter, font = HEAVY, size = size, color = color, rotate = lean }
+        if to <= #label then row[#row + 1] = piece(string.sub(label, to)) end
+        return ui.row(row)
+    end
+    local w, h = ctx.format.measure(letter, { font = HEAVY, size = size })
+    row[#row + 1] = ui.stack{ w = w, h = h or size * 1.5,
+        ui.stack{ w = w * 2 + 4, h = (h or size * 1.5) * 2, scale = 0.5, rotate = lean,
+            ui.text{ text = letter, font = HEAVY, size = size * 2, color = color } } }
+    if to <= #label then row[#row + 1] = piece(string.sub(label, to)) end
+    return ui.row(row)
+end
+
+-- A word in Anton. The word itself picks which letter is loose and which way it leans, so it is
+-- always the same one and nothing jumps when the bar redraws.
+local function anton(ctx, label: string, size: number, color: string)
+    local sum = 0
+    for i = 1, #label do sum = (sum * 31 + string.byte(label, i)) % 65521 end
+    local at: number? = sum % math.max(1, utf8.len(label) or 1) + 1
+    if string.find(label, "[^A-Z]") and not string.match(string.sub(label, at :: number, at :: number), "%w") then
+        at = 1
+    end
+    return loose(ctx, label, size, color, at, if sum % 7 < 4 then LOOSE else -LOOSE)
+end
+
+-- The short orange "live" rule, a little crooked and off its mark.
+local function liveRule(key: string, w: number, h: number, dy: number, s: number)
+    local m = mistakes(key)
+    return ui.box{ align = "bottom", dx = m[4] * 1.5 * s, dy = dy + math.min(0, m[5]) * s, w = w, h = h,
+        radius = h / 2, fill = "orange", rotate = m[1] * 0.6 }
+end
+
 -- Uppercase ASCII letters only: safe for any UTF-8 (accents, "·", CJK pass through untouched).
 local function caps(text: string): string
     return (string.gsub(text, "%l", string.upper))
@@ -121,7 +204,7 @@ local function cell(ctx, label: string, value, color: string?, labelColor: strin
     local s = scale(ctx)
     local h = style.height - 6
     local shown = if type(value) == "string"
-        then ui.text{ text = caps(value), font = HEAVY, size = STATUS * s, color = color or "foreground" }
+        then anton(ctx, caps(value), STATUS * s, color or "foreground")
         else value
     return cropped(ctx, "cell " .. label, { h = h, pad = 4 * s, shown })
 end
@@ -132,12 +215,11 @@ local function indicator(ctx, word: string, on: boolean)
     local s = scale(ctx)
     local shown = caps(word)
     local node = { h = ctx.data.bar.style.height - 6, pad = 4 * s,
-        ui.text{ text = shown, font = HEAVY, size = STATUS * s, color = "foreground" } }
+        anton(ctx, shown, STATUS * s, "foreground") }
     if on then
         local h = math.max(2, math.round(2.5 * s))
         local w = ctx.format.measure(shown, { font = HEAVY, size = STATUS * s })
-        node[#node + 1] = ui.box{ align = "bottom", dy = -2 * s, w = math.round(w), h = h, radius = h / 2,
-            fill = "orange" }
+        node[#node + 1] = liveRule(shown, math.round(w), h, -2 * s, s)
     end
     return cropped(ctx, "word " .. shown, node)
 end
@@ -151,7 +233,7 @@ local function word(ctx, label: string, o)
     local s = scale(ctx)
     local shown = caps(label)
     local color = o.color or "foreground"
-    local row = { gap = 3 * s, ui.text{ text = shown, font = HEAVY, size = STATUS * s, color = color } }
+    local row = { gap = 3 * s, anton(ctx, shown, STATUS * s, color) }
     if o.figure then
         row[#row + 1] = ui.text{ text = o.figure, font = MONO, size = 9.5 * s, weight = "medium",
             color = o.figureColor or color, align = "top" }
@@ -191,7 +273,7 @@ end
 local function heading(label: string, width: number?)
     local w = width or 280
     return ui.column{ w = w, gap = 6, center = false,
-        ui.text{ text = caps(label), font = HEAVY, size = 22, color = "foreground" },
+        anton(nil, caps(label), 22, "foreground"),
         ui.box{ w = w, h = 1.5, fill = "border" } }
 end
 
@@ -275,10 +357,15 @@ return require("./skin")({
         end
         -- The time with an orange colon: the clock is the one cell that is literally "now".
         -- (No per-part reserve: Anton's digits aren't tabular, so "12" in a "00" slot left a gap.)
-        local function part(t, color)
-            return ui.text{ text = t, font = HEAVY, size = TIME * s, color = color }
-        end
-        local time = ui.row{ gap = 0, part(m.hour, "foreground"), part(":", "orange"), part(m.minute, "foreground") }
+        -- One loose digit, a different one each minute.
+        local minute = tonumber(m.minute) or 0
+        local hours = utf8.len(m.hour) or 2
+        local pick = (minute * 7 + minute // 4) % (hours + 2) + 1
+        local lean = if minute % 2 == 0 then LOOSE else -LOOSE
+        local time = ui.row{ gap = 0,
+            loose(ctx, m.hour, TIME * s, "foreground", if pick <= hours then pick else nil, lean),
+            loose(ctx, ":", TIME * s, "orange", nil, 0),
+            loose(ctx, m.minute, TIME * s, "foreground", if pick > hours then pick - hours else nil, lean) }
         if m.meridiem and m.meridiem ~= "" then
             time[#time + 1] = ui.box{ w = 3 * s, h = 1 }
             time[#time + 1] = note(m.meridiem, 10.5 * s)
@@ -359,38 +446,48 @@ return require("./skin")({
             word(ctx, "CPU", { color = "red", figure = tostring(math.round(cpu)) }) }
     end,
 
-    -- Workspaces read like the site's REVISION HISTORY: the current one is the solid
-    -- purple RELEASED block with its name in orange, the others are a muted orange,
-    -- empty ones are struck through. A short name (the usual number) is the cell's index: a large
-    -- figure, nearly as tall as the icons, ruled off from them like the title block's other cells.
+    -- Workspaces read like the site's REVISION HISTORY: the current one is the solid purple RELEASED
+    -- block. A short name (the usual number) is misprinted like the icon pack: on the current
+    -- workspace, ink over a slipped cream plate on an orange block that sits crooked on the tab;
+    -- elsewhere, muted and only tilted. Empty ones are struck through.
     workspaceMarker = function(ctx, workspace, style, m, occupied)
         if m.indicator == "dots" or (m.compact and not style.labels) then
             return nil
         end
         local s = m.scale
         local name = caps(workspace.name)
-        local short = (utf8.len(name) or #name) <= 2
-        local size = (if short then TIME else PLACE) * s
-        local label = ui.text{ text = name, font = HEAVY, size = size,
-            color = if workspace.focused then "orange" else "orange/0.6" }
-        if not occupied and not workspace.focused then
-            label.opacity = 0.55
-            return ui.stack{ label, ui.box{ w = 1, h = 1.5, fill = "accent", grow = 1 } }
+        local short = (utf8.len(name) or #name) <= 2 and not m.vertical
+        if not short or (not occupied and not workspace.focused) then
+            local label = ui.text{ text = name, font = HEAVY, size = PLACE * s,
+                color = if workspace.focused then "secondaryContainerForeground" else "mutedForeground" }
+            if not occupied and not workspace.focused then
+                label.opacity = 0.55
+                return ui.stack{ label, ui.box{ w = 1, h = 1.5, fill = "accent", grow = 1 } }
+            end
+            return label
         end
-        local icons = occupied and not m.compact and (workspace.focused or not m.hideInactiveIcons)
-        if short and icons and not m.vertical then
-            local before, after, rule = 5 * s, 7 * s, math.max(1, math.round(1.5 * s))
-            local width = ctx.format.measure(name, { font = HEAVY, size = size })
-            return ui.row{ gap = 0,
-                ui.box{ w = before, h = 1 }, label, ui.box{ w = after, h = 1 },
-                ui.box{ w = rule, h = math.round(16 * s),
-                    fill = if workspace.focused then "secondaryContainerForeground/0.4" else "border/0.55" },
-                ui.box{ w = 1 * s, h = 1 } }, before + after + s + rule + width
+        local slip = mistakes(name)
+        local size = (if workspace.focused then 20 else 19) * s
+        local figure = ctx.format.measure(name, { font = HEAVY, size = size })
+        if not workspace.focused then
+            local width = figure + 4 * s
+            return ui.stack{ w = width, h = m.icon,
+                ui.text{ text = name, font = HEAVY, size = size, color = "mutedForeground", rotate = slip[1] } }, width
         end
-        return label
+        local plate, ink = misprinted(name, size, "#171512FF", "#EFE9DCFF", slip, s)
+        local block = math.max(29 * s, figure + 16 * s)
+        -- The block hangs out of the tab on the left and at the top; `width` is what it takes inside,
+        -- after the pill's own leading space (6).
+        local width = block - 7.5 * s
+        local left = -(block - width) / 2 + slip[4] * s / 2
+        local h = style.height - TAB_INSET * s
+        return ui.stack{ w = width, h = h,
+            ui.box{ w = block, h = h + 2 * s, radius = 3 * s, fill = "orange", rotate = -0.6 * slip[1],
+                dx = left, dy = slip[5] * s / 2 },
+            ui.stack{ w = block, h = h, dx = left, plate, ink } }, width
     end,
     -- The active workspace is one solid purple block (name and its apps). The others step
-    -- back through their muted orange names only: app icons stay at full strength so similar
+    -- back through their muted names only: app icons stay at full strength so similar
     -- icons remain tellable apart.
     workspacePill = function(pill, workspace, style, m, occupied)
         -- rev. B: the focused workspace is a tab standing on the bottom rule: rounded where the
@@ -433,8 +530,7 @@ return require("./skin")({
             if hit then
                 -- a short orange rule under the icon, nearly its full width
                 local h = math.max(2, math.round(2.5 * s))
-                node[#node + 1] = ui.box{ align = "bottom", dy = 0,
-                    w = math.round(m.icon * 0.85), h = h, radius = h / 2, fill = "orange" }
+                node[#node + 1] = liveRule(tostring(node.key or "rule"), math.round(m.icon * 0.85), h, 0, s)
             end
         end
         mark(pills)
@@ -470,7 +566,14 @@ return require("./skin")({
                         wrap[#wrap + 1] = ui.box{ align = a, w = t, h = len, fill = "foreground", opacity = on }
                     end
                 end
-                pills[i] = ui.stack(wrap)
+                if focused then
+                    -- Room for the crooked number block, which hangs out of the tab on the left:
+                    -- the widget clips at its own edge.
+                    wrap.key = nil
+                    pills[i] = ui.row{ key = node.key, gap = 0, ui.box{ w = 4 * s, h = 1 }, ui.stack(wrap) }
+                else
+                    pills[i] = ui.stack(wrap)
+                end
             end
         end
         return nil
