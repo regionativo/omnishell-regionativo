@@ -361,17 +361,31 @@ return require("./skin")({
 
     -- Workspaces read like the site's REVISION HISTORY: the current one is the solid
     -- purple RELEASED block with its name in orange, the others are a muted orange,
-    -- empty ones are struck through.
+    -- empty ones are struck through. A short name (the usual number) is the cell's index: a large
+    -- figure, nearly as tall as the icons, ruled off from them like the title block's other cells.
     workspaceMarker = function(ctx, workspace, style, m, occupied)
         if m.indicator == "dots" or (m.compact and not style.labels) then
             return nil
         end
         local s = m.scale
-        local label = ui.text{ text = caps(workspace.name), font = HEAVY, size = PLACE * s,
+        local name = caps(workspace.name)
+        local short = (utf8.len(name) or #name) <= 2
+        local size = (if short then TIME else PLACE) * s
+        local label = ui.text{ text = name, font = HEAVY, size = size,
             color = if workspace.focused then "orange" else "orange/0.6" }
         if not occupied and not workspace.focused then
             label.opacity = 0.55
             return ui.stack{ label, ui.box{ w = 1, h = 1.5, fill = "accent", grow = 1 } }
+        end
+        local icons = occupied and not m.compact and (workspace.focused or not m.hideInactiveIcons)
+        if short and icons and not m.vertical then
+            local before, after, rule = 5 * s, 7 * s, math.max(1, math.round(1.5 * s))
+            local width = ctx.format.measure(name, { font = HEAVY, size = size })
+            return ui.row{ gap = 0,
+                ui.box{ w = before, h = 1 }, label, ui.box{ w = after, h = 1 },
+                ui.box{ w = rule, h = math.round(16 * s),
+                    fill = if workspace.focused then "secondaryContainerForeground/0.4" else "border/0.55" },
+                ui.box{ w = 1 * s, h = 1 } }, before + after + s + rule + width
         end
         return label
     end,
